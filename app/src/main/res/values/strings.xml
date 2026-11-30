@@ -1,0 +1,4 @@
+<resources>
+    <string name="app_name">AutoFlappy</string>
+    <string name="service_desc">Lets AutoFlappy tap the screen, show its floating controls, and stop when you press Volume Down.</string>
+</resources>
