@@ -3,7 +3,8 @@ package com.autoflappy.mobile;
 import android.accessibilityservice.AccessibilityService;
 import android.accessibilityservice.GestureDescription;
 import android.content.Intent;
-import android.content.SharedPreferences;
+import android.graphics.Bitmap;
+import android.graphics.Canvas;
 import android.graphics.Color;
 import android.graphics.Path;
 import android.graphics.PixelFormat;
@@ -18,14 +19,11 @@ public class TapService extends AccessibilityService {
     static volatile TapService instance;
 
     private static final String[] STEPS = {
-            "1/8 Tap the BIRD's dark outline",
-            "2/8 Tap the TOP edge of the game area",
-            "3/8 Tap the BOTTOM edge of the sky (just above ground)",
-            "4/8 Tap the LOWEST height the bird may fall to",
-            "5/8 Tap the LEFT edge of the pipe search zone (right of bird)",
-            "6/8 Tap the RIGHT edge of the pipe search zone",
-            "7/8 Tap just LEFT of the bird (passed-pipe check)",
-            "8/8 Tap empty BACKGROUND. The bot will also tap here"
+            "1/5 Tap the middle of the BIRD, on its main colour\n(Volume Down cancels)",
+            "2/5 Tap the main colour of a PIPE",
+            "3/5 Tap the TOP-LEFT corner of the game",
+            "4/5 Tap the BOTTOM-RIGHT of the sky, just above the ground",
+            "5/5 Tap where the bot should tap to flap"
     };
 
     private final Handler main = new Handler(Looper.getMainLooper());
@@ -34,8 +32,10 @@ public class TapService extends AccessibilityService {
     private FrameLayout picker;
     private Button runButton;
     private boolean running;
-    private final int[] xs = new int[8], ys = new int[8];
-    private int step, birdColor;
+    private final int[] xs = new int[5], ys = new int[5];
+    private int step, birdColor, pipeColor;
+    private Bitmap shot;
+    private final Runnable shotTimer = this::takeShot;
 
     @Override protected void onServiceConnected() {
         instance = this;
@@ -55,6 +55,11 @@ public class TapService extends AccessibilityService {
 
     /** Volume Down is the kill switch while the bot is running. */
     @Override protected boolean onKeyEvent(KeyEvent e) {
+        if (picker != null && e.getKeyCode() == KeyEvent.KEYCODE_VOLUME_DOWN) {
+            closePicker();
+            showButtons();
+            return true;
+        }
         if (running && e.getKeyCode() == KeyEvent.KEYCODE_VOLUME_DOWN) {
             stopBot();
             toast("AutoFlappy stopped");
@@ -108,7 +113,7 @@ public class TapService extends AccessibilityService {
     private void startBot() {
         FlappyBrain.Config c = Settings.load(this);
         if (CaptureService.instance == null) return;
-        if (c.bottomY <= c.topY || c.range <= 0) { toast("Run SETUP first"); return; }
+        if (c.bottom <= c.top || c.right <= c.left) { toast("Run SETUP first"); return; }
         closePicker();
         running = true;
         runButton.setText("STOP");
@@ -133,65 +138,99 @@ public class TapService extends AccessibilityService {
         });
     }
 
+    /** Waits 3 seconds, freezes the screen, then lets the user pick points on the picture. */
     private void startSetup() {
         stopBot();
         closePicker();
+        if (panel == null || CaptureService.instance == null) return;
+        panel.setVisibility(View.GONE);
+        toast("Screenshot in about 3 seconds. Get the bird AND a pipe on screen");
+        main.postDelayed(shotTimer, 3500);
+    }
+
+    private void takeShot() {
+        CaptureService s = CaptureService.instance;
+        if (s == null || panel == null) return;
+        s.snapshot(bitmap -> {
+            if (panel == null) return;
+            if (bitmap == null) { toast("No screen image yet, press SETUP again"); showButtons(); return; }
+            shot = bitmap;
+            openPicker();
+        });
+    }
+
+    private void openPicker() {
         step = 0;
         picker = new FrameLayout(this);
+        View image = new View(this) {
+            private final int[] at = new int[2];
+            @Override protected void onDraw(Canvas canvas) {
+                if (shot == null) return;
+                getLocationOnScreen(at);   // keeps the picture lined up with screen positions
+                canvas.drawBitmap(shot, -at[0], -at[1], null);
+            }
+        };
+        picker.addView(image, new FrameLayout.LayoutParams(-1, -1));
         TextView hint = new TextView(this);
         hint.setText(STEPS[0]);
         hint.setTextColor(Color.WHITE);
         hint.setBackgroundColor(0xDD000000);
         hint.setPadding(24, 16, 24, 16);
-        // Instructions sit at the bottom of the screen, over the ground area.
         picker.addView(hint, new FrameLayout.LayoutParams(-2, -2, Gravity.BOTTOM | Gravity.CENTER_HORIZONTAL));
-        picker.setOnTouchListener((v, e) -> {
+        image.setOnTouchListener((v, e) -> {
             if (e.getAction() == MotionEvent.ACTION_UP) picked((int) e.getRawX(), (int) e.getRawY(), hint);
             return true;
         });
         wm.addView(picker, params(-1, -1));
-        // Re-add the panel so it stays above the picker and X remains usable.
-        View p = panel;
-        WindowManager.LayoutParams lp = (WindowManager.LayoutParams) p.getLayoutParams();
-        wm.removeView(p);
-        wm.addView(p, lp);
     }
 
     private void picked(int x, int y, TextView hint) {
-        if (step >= STEPS.length || CaptureService.instance == null) return;
+        if (shot == null || step >= STEPS.length) return;
+        if (x < 0 || y < 0 || x >= shot.getWidth() || y >= shot.getHeight()) return;
         xs[step] = x;
         ys[step] = y;
-        if (step == 0 || step == 7) {
-            int current = step;
-            step = STEPS.length; // ignore taps while the colour is being read
-            CaptureService.instance.readColor(x, y, current == 0, color -> {
-                if (picker == null) return;
-                if (color < 0) { toast("No screen image yet, run SETUP again"); closePicker(); return; }
-                if (current == 0) { birdColor = color; step = 1; hint.setText(STEPS[1]); }
-                else save(color);
-            });
-        } else {
-            step++;
+        if (step == 0) birdColor = shot.getPixel(x, y) & 0xFFFFFF;
+        if (step == 1) {
+            pipeColor = shot.getPixel(x, y) & 0xFFFFFF;
+            if (FlappyBrain.close(birdColor, pipeColor, Settings.load(this).tolerance)) {
+                toast("Bird and pipe colours are too alike. Tap another pipe shade");
+                return;
+            }
+        }
+        step++;
+        if (step < STEPS.length) {
             hint.setText(STEPS[step]);
+            // Move the instructions away from the bottom corner while it is being picked.
+            FrameLayout.LayoutParams lp = (FrameLayout.LayoutParams) hint.getLayoutParams();
+            lp.gravity = (step == 3 ? Gravity.TOP : Gravity.BOTTOM) | Gravity.CENTER_HORIZONTAL;
+            hint.setLayoutParams(lp);
+        } else {
+            save();
         }
     }
 
-    private void save(int backColor) {
+    private void save() {
         closePicker();
-        if (ys[2] <= ys[1] || xs[5] <= xs[4]) { toast("Points were in the wrong order, run SETUP again"); return; }
-        SharedPreferences.Editor e = Settings.prefs(this).edit();
-        e.putInt("flappyX", xs[0]).putInt("birdColor", birdColor)
-                .putInt("topY", ys[1]).putInt("bottomY", ys[2]).putInt("minY", ys[3])
-                .putInt("pipeX", (xs[4] + xs[5]) / 2).putInt("range", xs[5] - xs[4])
-                .putInt("checkPipeX", xs[6])
-                .putInt("tapX", xs[7]).putInt("tapY", ys[7]).putInt("backColor", backColor)
+        showButtons();
+        if (xs[3] <= xs[2] || ys[3] <= ys[2] || xs[0] <= xs[2] || xs[0] >= xs[3]) {
+            toast("Corners are wrong, run SETUP again");
+            return;
+        }
+        Settings.prefs(this).edit()
+                .putInt("birdX", xs[0]).putInt("birdColor", birdColor).putInt("pipeColor", pipeColor)
+                .putInt("left", xs[2]).putInt("top", ys[2]).putInt("right", xs[3]).putInt("bottom", ys[3])
+                .putInt("tapX", xs[4]).putInt("tapY", ys[4])
                 .apply();
-        toast("Setup saved. Press START");
+        toast("Setup saved. Start the game, then press START");
     }
 
+    private void showButtons() { if (panel != null) panel.setVisibility(View.VISIBLE); }
+
     private void closePicker() {
+        main.removeCallbacks(shotTimer);
         if (picker != null) wm.removeView(picker);
         picker = null;
+        shot = null;
     }
 
     private void toast(String s) { Toast.makeText(this, s, Toast.LENGTH_SHORT).show(); }

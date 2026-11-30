@@ -5,7 +5,6 @@ import android.content.Intent;
 import android.content.SharedPreferences;
 import android.media.projection.MediaProjectionConfig;
 import android.media.projection.MediaProjectionManager;
-import android.net.Uri;
 import android.os.Build;
 import android.os.Bundle;
 import android.text.InputType;
@@ -17,14 +16,17 @@ public class MainActivity extends Activity {
             + "1. Press 'Enable tapping' and turn AutoFlappy on in Accessibility.\n"
             + "   If it is greyed out: phone Settings > Apps > AutoFlappy > menu (3 dots) > Allow restricted settings.\n"
             + "2. Press 'Start screen reading' and choose the ENTIRE screen.\n"
-            + "3. Open the game (button below) and stay in the same screen orientation.\n"
-            + "4. With the bird visible, press SETUP on the floating bar and follow the 8 steps.\n"
-            + "5. Start the game, then press START.\n\n"
+            + "3. Open any Flappy-style game, in the orientation you will play.\n"
+            + "4. Press SETUP while playing. After 3 seconds the screen freezes. Have the bird and a pipe visible.\n"
+            + "5. Tap the 5 points on the frozen picture.\n"
+            + "6. Start a new game and press START.\n"
+            + "Run SETUP again for each different game.\n\n"
+            + "Works best when the bird and pipes have clearly different, steady colours.\n\n"
             + "STOP: press Volume Down or the STOP button. X closes screen reading.\n\n"
             + "Based on AutoFlappy by itsmarsss. GPL-3.0 licence, no warranty.";
 
     private LinearLayout root;
-    private EditText tolerance, target, cooldown;
+    private EditText tolerance, target, cooldown, lookahead;
 
     @Override protected void onCreate(Bundle b) {
         super.onCreate(b);
@@ -36,12 +38,11 @@ public class MainActivity extends Activity {
         button("1. Enable tapping", () ->
                 startActivity(new Intent(android.provider.Settings.ACTION_ACCESSIBILITY_SETTINGS)));
         button("2. Start screen reading", this::askCapture);
-        button("3. Open the Scratch game", () -> startActivity(new Intent(Intent.ACTION_VIEW,
-                Uri.parse("https://scratch.mit.edu/projects/781130082/"))));
         FlappyBrain.Config c = Settings.load(this);
         tolerance = field("Colour tolerance % (0-100)", c.tolerance);
         target = field("Target height in gap, % from bottom (0-100)", c.targetPercent);
         cooldown = field("Minimum time between taps, ms", c.cooldownMs);
+        lookahead = field("Reaction prediction, ms (0-300)", c.lookaheadMs);
         button("Save settings", this::save);
         ScrollView s = new ScrollView(this);
         s.addView(root);
@@ -84,7 +85,8 @@ public class MainActivity extends Activity {
         SharedPreferences.Editor e = Settings.prefs(this).edit();
         e.putInt("tolerance", number(tolerance, 0, 100))
                 .putInt("targetPercent", number(target, 0, 100))
-                .putInt("cooldownMs", number(cooldown, 50, 2000)).apply();
+                .putInt("cooldownMs", number(cooldown, 50, 2000))
+                .putInt("lookaheadMs", number(lookahead, 0, 300)).apply();
         Toast.makeText(this, "Saved. Press STOP then START to apply", Toast.LENGTH_SHORT).show();
     }
 

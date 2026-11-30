@@ -4,6 +4,7 @@ import android.app.*;
 import android.content.Intent;
 import android.content.pm.ServiceInfo;
 import android.content.res.Configuration;
+import android.graphics.Bitmap;
 import android.graphics.PixelFormat;
 import android.hardware.display.DisplayManager;
 import android.hardware.display.VirtualDisplay;
@@ -15,7 +16,7 @@ import android.os.*;
 import android.util.DisplayMetrics;
 import android.view.WindowManager;
 import java.nio.ByteBuffer;
-import java.util.function.IntConsumer;
+import java.util.function.Consumer;
 
 /** Reads the screen and runs the bot on every new frame. */
 public class CaptureService extends Service {
@@ -81,7 +82,7 @@ public class CaptureService extends Service {
         if (brain == null) return;
 
         long now = SystemClock.uptimeMillis();
-        boolean tap = brain.shouldTap(pixels(img));
+        boolean tap = brain.shouldTap(pixels(img), now);
         if (brain.birdSeen) lastSeen = now;
         TapService t = TapService.instance;
         if (t == null || now - lastSeen > 3000) {
@@ -121,25 +122,21 @@ public class CaptureService extends Service {
 
     void stopBot() { if (worker != null) worker.post(() -> brain = null); }
 
-    /** Reads a colour. If darkest is true, picks the darkest pixel near the point (bird outline). */
-    void readColor(int x, int y, boolean darkest, IntConsumer result) {
+    /** Copies the current screen into a bitmap, or gives null if there is no frame yet. */
+    void snapshot(Consumer<Bitmap> result) {
         worker.post(() -> {
-            int color = -1;
+            Bitmap shot = null;
             if (latest != null) {
                 FlappyBrain.Pixels p = pixels(latest);
-                if (x >= 0 && y >= 0 && x < p.width() && y < p.height()) color = p.rgb(x, y);
-                if (darkest && color >= 0) {
-                    // Search straight up and down, because the bot scans that exact column.
-                    int best = Integer.MAX_VALUE;
-                    for (int j = Math.max(0, y - 40); j < Math.min(p.height(), y + 40); j++) {
-                        int c = p.rgb(x, j);
-                        int light = ((c >> 16) & 255) + ((c >> 8) & 255) + (c & 255);
-                        if (light < best) { best = light; color = c; }
-                    }
+                int w = p.width(), h = p.height();
+                int[] data = new int[w * h];
+                for (int y = 0; y < h; y++) {
+                    for (int x = 0; x < w; x++) data[y * w + x] = 0xFF000000 | p.rgb(x, y);
                 }
+                shot = Bitmap.createBitmap(data, w, h, Bitmap.Config.ARGB_8888);
             }
-            int found = color;
-            main.post(() -> result.accept(found));
+            Bitmap done = shot;
+            main.post(() -> result.accept(done));
         });
     }
 

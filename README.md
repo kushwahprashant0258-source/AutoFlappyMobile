@@ -9,9 +9,10 @@ Modified version, 2026-11-30. Licensed under GPL-3.0 (see LICENSE). No warranty.
 
 Needs Android 8.0 or newer. The in-app guide explains setup.
 
+Works with Flappy-style games where the bird and pipes have distinct, steady colours.
+
 ## Changes from the desktop version
 - Screen capture and accessibility taps replace Java's Robot class.
-- Tap-to-pick setup replaces typed coordinates.
+- Five-point setup on a frozen screenshot replaces typed coordinates.
+- Finds pipes by colour and predicts the bird's fall.
 - Added Volume Down and STOP controls, and auto-stop when the bird is missing.
-- Fixed the lowest-height check, which compared a relative position with a screen position.
-- The passed-pipe check now uses the colour tolerance.
