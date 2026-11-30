@@ -18,7 +18,7 @@ public class MainActivity extends Activity {
             + "2. Press 'Start screen reading' and choose the ENTIRE screen.\n"
             + "3. Open any Flappy-style game, in the orientation you will play.\n"
             + "4. Press SETUP while playing. After 3 seconds the screen freezes. Have the bird and a pipe visible.\n"
-            + "5. Tap the 5 points on the frozen picture.\n"
+            + "5. Tap the 6 points on the frozen picture.\n"
             + "6. Start a new game and press START.\n"
             + "Run SETUP again for each different game.\n\n"
             + "Works best when the bird and pipes have clearly different, steady colours.\n\n"

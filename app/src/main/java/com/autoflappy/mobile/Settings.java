@@ -4,7 +4,7 @@ import android.content.Context;
 import android.content.SharedPreferences;
 
 final class Settings {
-    static SharedPreferences prefs(Context c) { return c.getSharedPreferences("flappy2", Context.MODE_PRIVATE); }
+    static SharedPreferences prefs(Context c) { return c.getSharedPreferences("flappy3", Context.MODE_PRIVATE); }
 
     static FlappyBrain.Config load(Context ctx) {
         SharedPreferences p = prefs(ctx);
@@ -16,7 +16,13 @@ final class Settings {
         c.birdX = p.getInt("birdX", 0);
         c.tapX = p.getInt("tapX", 0);
         c.tapY = p.getInt("tapY", 0);
-        c.birdColor = p.getInt("birdColor", 0);
+        String saved = p.getString("birdColors", "");
+        if (!saved.isEmpty()) {
+            String[] parts = saved.split(",");
+            c.birdColors = new int[parts.length];
+            for (int i = 0; i < parts.length; i++) c.birdColors[i] = Integer.parseInt(parts[i]);
+        }
+        c.capColor = p.getInt("capColor", 0);
         c.pipeColor = p.getInt("pipeColor", 0);
         c.tolerance = p.getInt("tolerance", c.tolerance);
         c.targetPercent = p.getInt("targetPercent", c.targetPercent);

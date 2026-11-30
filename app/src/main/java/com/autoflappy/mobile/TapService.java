@@ -19,11 +19,12 @@ public class TapService extends AccessibilityService {
     static volatile TapService instance;
 
     private static final String[] STEPS = {
-            "1/5 Tap the middle of the BIRD, on its main colour\n(Volume Down cancels)",
-            "2/5 Tap the main colour of a PIPE",
-            "3/5 Tap the TOP-LEFT corner of the game",
-            "4/5 Tap the BOTTOM-RIGHT of the sky, just above the ground",
-            "5/5 Tap where the bot should tap to flap"
+            "1/6 Tap the exact middle of the BIRD\n(Volume Down cancels)",
+            "2/6 Tap the middle of a PIPE body (not its brightest stripe)",
+            "3/6 Tap the middle of a pipe END CAP, not its bright stripe (no cap? tap the body)",
+            "4/6 Tap the TOP-LEFT corner of the game",
+            "5/6 Tap the BOTTOM-RIGHT of the sky, just above the ground",
+            "6/6 Tap where the bot should tap to flap"
     };
 
     private final Handler main = new Handler(Looper.getMainLooper());
@@ -32,8 +33,8 @@ public class TapService extends AccessibilityService {
     private FrameLayout picker;
     private Button runButton;
     private boolean running;
-    private final int[] xs = new int[5], ys = new int[5];
-    private int step, birdColor, pipeColor;
+    private final int[] xs = new int[6], ys = new int[6];
+    private int step;
     private Bitmap shot;
     private final Runnable shotTimer = this::takeShot;
 
@@ -82,7 +83,7 @@ public class TapService extends AccessibilityService {
             }));
             WindowManager.LayoutParams lp = params(WindowManager.LayoutParams.WRAP_CONTENT,
                     WindowManager.LayoutParams.WRAP_CONTENT);
-            lp.gravity = Gravity.TOP | Gravity.END;
+            lp.gravity = Gravity.BOTTOM | Gravity.END;   // over the ground, clear of the pipes
             wm.addView(panel, lp);
         });
     }
@@ -189,20 +190,12 @@ public class TapService extends AccessibilityService {
         if (x < 0 || y < 0 || x >= shot.getWidth() || y >= shot.getHeight()) return;
         xs[step] = x;
         ys[step] = y;
-        if (step == 0) birdColor = shot.getPixel(x, y) & 0xFFFFFF;
-        if (step == 1) {
-            pipeColor = shot.getPixel(x, y) & 0xFFFFFF;
-            if (FlappyBrain.close(birdColor, pipeColor, Settings.load(this).tolerance)) {
-                toast("Bird and pipe colours are too alike. Tap another pipe shade");
-                return;
-            }
-        }
         step++;
         if (step < STEPS.length) {
             hint.setText(STEPS[step]);
             // Move the instructions away from the bottom corner while it is being picked.
             FrameLayout.LayoutParams lp = (FrameLayout.LayoutParams) hint.getLayoutParams();
-            lp.gravity = (step == 3 ? Gravity.TOP : Gravity.BOTTOM) | Gravity.CENTER_HORIZONTAL;
+            lp.gravity = (step == 4 ? Gravity.TOP : Gravity.BOTTOM) | Gravity.CENTER_HORIZONTAL;
             hint.setLayoutParams(lp);
         } else {
             save();
@@ -210,16 +203,30 @@ public class TapService extends AccessibilityService {
     }
 
     private void save() {
+        Bitmap picture = shot;
         closePicker();
         showButtons();
-        if (xs[3] <= xs[2] || ys[3] <= ys[2] || xs[0] <= xs[2] || xs[0] >= xs[3]) {
+        if (xs[4] <= xs[3] || ys[4] <= ys[3] || xs[0] <= xs[3] || xs[0] >= xs[4]) {
             toast("Corners are wrong, run SETUP again");
             return;
         }
+        FlappyBrain.Pixels pixels = new FlappyBrain.Pixels() {
+            public int rgb(int x, int y) { return picture.getPixel(x, y) & 0xFFFFFF; }
+            public int width() { return picture.getWidth(); }
+            public int height() { return picture.getHeight(); }
+        };
+        int[] bird = FlappyBrain.learnBird(pixels, xs[0], ys[0], xs[3], ys[3], xs[4], ys[4]);
+        if (bird.length == 0) {
+            toast("Could not tell the bird from the background. Run SETUP again");
+            return;
+        }
+        StringBuilder list = new StringBuilder();
+        for (int color : bird) list.append(list.length() == 0 ? "" : ",").append(color);
         Settings.prefs(this).edit()
-                .putInt("birdX", xs[0]).putInt("birdColor", birdColor).putInt("pipeColor", pipeColor)
-                .putInt("left", xs[2]).putInt("top", ys[2]).putInt("right", xs[3]).putInt("bottom", ys[3])
-                .putInt("tapX", xs[4]).putInt("tapY", ys[4])
+                .putInt("birdX", xs[0]).putString("birdColors", list.toString())
+                .putInt("pipeColor", pixels.rgb(xs[1], ys[1])).putInt("capColor", pixels.rgb(xs[2], ys[2]))
+                .putInt("left", xs[3]).putInt("top", ys[3]).putInt("right", xs[4]).putInt("bottom", ys[4])
+                .putInt("tapX", xs[5]).putInt("tapY", ys[5])
                 .apply();
         toast("Setup saved. Start the game, then press START");
     }
