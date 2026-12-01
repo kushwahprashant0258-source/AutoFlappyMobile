@@ -22,9 +22,15 @@ adb shell pm grant $P android.permission.POST_NOTIFICATIONS 2>/dev/null
 adb shell appops set $P PROJECT_MEDIA allow        # emulator only: skips the consent dialog
 adb shell settings put system accelerometer_rotation 0
 adb shell settings put system user_rotation 0
-adb shell settings put secure enabled_accessibility_services $P/$P.TapService
-adb shell settings put secure accessibility_enabled 1
-sleep 5
+# A freshly booted emulator can drop this setting, so repeat until the service connects.
+for i in $(seq 1 12); do
+  adb shell settings put secure enabled_accessibility_services $P/$P.TapService
+  adb shell settings put secure accessibility_enabled 1
+  sleep 5
+  adb logcat -d | grep -q "Accessibility connected" && break
+  adb shell settings delete secure enabled_accessibility_services >/dev/null
+done
+check "accessibility service connects" "adb logcat -d | grep -q 'Accessibility connected'"
 adb shell am start -W -n $P/.MainActivity
 sleep 3
 adb shell am start -n $P/.MainActivity --ez capture true
