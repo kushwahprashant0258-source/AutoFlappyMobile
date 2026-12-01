@@ -1,6 +1,7 @@
 package com.autoflappy.mobile;
 
 import android.app.*;
+import android.content.Context;
 import android.content.Intent;
 import android.content.pm.ServiceInfo;
 import android.content.res.Configuration;
@@ -15,11 +16,13 @@ import android.media.projection.MediaProjectionManager;
 import android.os.*;
 import android.util.DisplayMetrics;
 import android.view.WindowManager;
+import android.widget.Toast;
 import java.nio.ByteBuffer;
 import java.util.function.Consumer;
 
 /** Reads the screen and runs the bot on every new frame. */
 public class CaptureService extends Service {
+    static final String SETUP = "setup", TOGGLE = "toggle", SHOW = "show", QUIT = "quit";
     static volatile CaptureService instance;
 
     private HandlerThread thread;
@@ -27,23 +30,66 @@ public class CaptureService extends Service {
     private final Handler main = new Handler(Looper.getMainLooper());
     private MediaProjection projection;
     private VirtualDisplay display;
-    private ImageReader reader;
+    private volatile ImageReader reader;
     private Image latest;                 // only touched on the worker thread
     private FlappyBrain brain;            // only touched on the worker thread
     private FlappyBrain.Config config;
     private long lastTap, lastSeen;
-    private int orientation;
+    private volatile long lastFrame;
+    private volatile boolean botOn;
+    private int width, height;
+    private boolean userQuit;
+    private String stopReason = "Android closed it";
+
+    /** Backup stop: if frames stop arriving, the frame handler can no longer stop the bot itself. */
+    private final Runnable watchdog = new Runnable() {
+        @Override public void run() {
+            if (!botOn) return;
+            if (SystemClock.uptimeMillis() - lastFrame > 4000) {
+                botFailed("Stopped: the screen is not changing or cannot be read");
+                return;
+            }
+            main.postDelayed(this, 1000);
+        }
+    };
 
     @Override public IBinder onBind(Intent i) { return null; }
 
     @Override public int onStartCommand(Intent intent, int flags, int startId) {
-        if (intent == null || projection != null) return START_NOT_STICKY;
+        String action = intent == null ? null : intent.getAction();
+        if (action != null) {
+            if (projection == null) stopSelf(); else command(action);
+            return START_NOT_STICKY;
+        }
+        if (projection != null) {
+            if (TapService.instance != null) TapService.instance.showPanel();
+            return START_NOT_STICKY;
+        }
+        if (intent == null) { stopSelf(); return START_NOT_STICKY; }
+        try {
+            begin(intent);
+        } catch (Exception e) {
+            stopReason = "could not start (" + e.getClass().getSimpleName() + ": " + e.getMessage() + ")";
+            stopSelf();
+        }
+        return START_NOT_STICKY;
+    }
+
+    private void begin(Intent intent) {
         NotificationManager nm = getSystemService(NotificationManager.class);
-        nm.createNotificationChannel(new NotificationChannel("run", "AutoFlappy", NotificationManager.IMPORTANCE_LOW));
+        nm.createNotificationChannel(new NotificationChannel("run", "AutoFlappy controls",
+                NotificationManager.IMPORTANCE_LOW));
+        nm.cancel(2);
+        // Backup controls: these work even if the floating buttons are hidden.
         Notification n = new Notification.Builder(this, "run")
                 .setSmallIcon(android.R.drawable.ic_media_play)
-                .setContentTitle("AutoFlappy is reading the screen")
-                .setContentText("Use the floating X button to close it")
+                .setContentTitle("AutoFlappy controls")
+                .setContentText("Expand for Start/Stop, Setup and Quit")
+                .setOngoing(true)
+                .addAction(action("Start/Stop", TOGGLE, 1))
+                .addAction(action("Setup", SETUP, 2))
+                .addAction(action("Quit", QUIT, 3))
+                .setContentIntent(pending(SHOW, 4))
                 .build();
         if (Build.VERSION.SDK_INT >= 29) {
             startForeground(1, n, ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PROJECTION);
@@ -57,44 +103,102 @@ public class CaptureService extends Service {
 
         MediaProjectionManager m = getSystemService(MediaProjectionManager.class);
         projection = m.getMediaProjection(intent.getIntExtra("code", 0), intent.getParcelableExtra("data"));
-        if (projection == null) { stopSelf(); return START_NOT_STICKY; }
+        if (projection == null) throw new IllegalStateException("permission was not given");
         projection.registerCallback(new MediaProjection.Callback() {
-            @Override public void onStop() { stopSelf(); }
+            @Override public void onStop() {
+                stopReason = "Android ended screen sharing (screen lock or another recorder can do this)";
+                stopSelf();
+            }
         }, main);
 
-        DisplayMetrics dm = new DisplayMetrics();
-        getSystemService(WindowManager.class).getDefaultDisplay().getRealMetrics(dm);
-        orientation = getResources().getConfiguration().orientation;
-        reader = ImageReader.newInstance(dm.widthPixels, dm.heightPixels, PixelFormat.RGBA_8888, 3);
-        reader.setOnImageAvailableListener(this::onFrame, worker);
-        display = projection.createVirtualDisplay("flappy", dm.widthPixels, dm.heightPixels, dm.densityDpi,
+        DisplayMetrics dm = metrics();
+        width = dm.widthPixels;
+        height = dm.heightPixels;
+        reader = newReader(width, height);
+        display = projection.createVirtualDisplay("flappy", width, height, dm.densityDpi,
                 DisplayManager.VIRTUAL_DISPLAY_FLAG_AUTO_MIRROR, reader.getSurface(), null, worker);
         instance = this;
+        Report.add(this, "Screen reading started " + width + "x" + height);
         if (TapService.instance != null) TapService.instance.showPanel();
-        return START_NOT_STICKY;
+    }
+
+    private PendingIntent pending(String action, int id) {
+        return PendingIntent.getService(this, id, new Intent(this, CaptureService.class).setAction(action),
+                PendingIntent.FLAG_IMMUTABLE | PendingIntent.FLAG_UPDATE_CURRENT);
+    }
+
+    private Notification.Action action(String label, String action, int id) {
+        return new Notification.Action.Builder(null, label, pending(action, id)).build();
+    }
+
+    private void command(String action) {
+        if (QUIT.equals(action)) { quit(); return; }
+        TapService t = TapService.instance;
+        if (t == null) {
+            Toast.makeText(this, "Accessibility is off. Turn AutoFlappy on again", Toast.LENGTH_LONG).show();
+            return;
+        }
+        if (SETUP.equals(action)) t.startSetup();
+        else if (TOGGLE.equals(action)) t.toggleBot();
+        else t.resetPanel();
+    }
+
+    void quit() {
+        userQuit = true;
+        stopReason = "you closed it";
+        stopSelf();
+    }
+
+    private DisplayMetrics metrics() {
+        DisplayMetrics dm = new DisplayMetrics();
+        getSystemService(WindowManager.class).getDefaultDisplay().getRealMetrics(dm);
+        return dm;
+    }
+
+    private ImageReader newReader(int w, int h) {
+        ImageReader r = ImageReader.newInstance(w, h, PixelFormat.RGBA_8888, 3);
+        r.setOnImageAvailableListener(this::onFrame, worker);
+        return r;
     }
 
     private void onFrame(ImageReader r) {
         if (r != reader) return;              // left over from before a rotation
-        Image img = r.acquireLatestImage();
-        if (img == null) return;
-        if (latest != null) latest.close();
-        latest = img;
-        if (brain == null) return;
+        try {
+            Image img = r.acquireLatestImage();
+            if (img == null) return;
+            if (latest != null) latest.close();
+            latest = img;
+            lastFrame = SystemClock.uptimeMillis();
+            think();
+        } catch (Exception e) {
+            Report.add(this, "Frame error: " + e);
+            if (brain != null) botFailed("Stopped: could not read the screen. Copy the report in the app");
+        }
+    }
 
+    private void think() {
+        if (brain == null || latest == null) return;
         long now = SystemClock.uptimeMillis();
-        boolean tap = brain.shouldTap(pixels(img), now);
+        boolean tap = brain.shouldTap(pixels(latest), now);
         if (brain.birdSeen) lastSeen = now;
         TapService t = TapService.instance;
         if (t == null || now - lastSeen > 3000) {
-            brain = null;
-            if (t != null) t.onBotStopped("Stopped: bird not found for 3 seconds");
+            botFailed("Stopped: bird not found for 3 seconds");
             return;
         }
         if (tap && now - lastTap >= config.cooldownMs) {
             lastTap = now;
             t.tap(config.tapX, config.tapY);
         }
+    }
+
+    /** Called on the worker thread. */
+    private void botFailed(String why) {
+        if (Looper.myLooper() != worker.getLooper()) { worker.post(() -> botFailed(why)); return; }
+        brain = null;
+        botOn = false;
+        Report.add(this, why);
+        if (TapService.instance != null) TapService.instance.onBotStopped(why);
     }
 
     private static FlappyBrain.Pixels pixels(Image img) {
@@ -114,27 +218,44 @@ public class CaptureService extends Service {
 
     void startBot() {
         FlappyBrain.Config c = Settings.load(this);
+        botOn = true;
+        lastFrame = SystemClock.uptimeMillis();
+        main.removeCallbacks(watchdog);
+        main.postDelayed(watchdog, 1000);
         worker.post(() -> {
             config = c;
             brain = new FlappyBrain(c);
             lastSeen = SystemClock.uptimeMillis() + 2000; // grace period before the first sighting
+            try {
+                think();  // a still start screen sends no new frames, so use the current one
+            } catch (Exception e) {
+                botFailed("Stopped: " + e.getClass().getSimpleName() + ". Run SETUP again");
+            }
         });
     }
 
-    void stopBot() { if (worker != null) worker.post(() -> brain = null); }
+    void stopBot() {
+        botOn = false;
+        main.removeCallbacks(watchdog);
+        if (worker != null) worker.post(() -> brain = null);
+    }
 
-    /** Copies the current screen into a bitmap, or gives null if there is no frame yet. */
+    /** Copies the current screen into a bitmap, or gives null if that is not possible. */
     void snapshot(Consumer<Bitmap> result) {
         worker.post(() -> {
             Bitmap shot = null;
-            if (latest != null) {
-                FlappyBrain.Pixels p = pixels(latest);
-                int w = p.width(), h = p.height();
-                int[] data = new int[w * h];
-                for (int y = 0; y < h; y++) {
-                    for (int x = 0; x < w; x++) data[y * w + x] = 0xFF000000 | p.rgb(x, y);
+            try {
+                if (latest != null) {
+                    FlappyBrain.Pixels p = pixels(latest);
+                    int w = p.width(), h = p.height();
+                    int[] data = new int[w * h];
+                    for (int y = 0; y < h; y++) {
+                        for (int x = 0; x < w; x++) data[y * w + x] = 0xFF000000 | p.rgb(x, y);
+                    }
+                    shot = Bitmap.createBitmap(data, w, h, Bitmap.Config.ARGB_8888);
                 }
-                shot = Bitmap.createBitmap(data, w, h, Bitmap.Config.ARGB_8888);
+            } catch (Exception | OutOfMemoryError e) {
+                Report.add(this, "Screenshot failed: " + e);
             }
             Bitmap done = shot;
             main.post(() -> result.accept(done));
@@ -144,32 +265,49 @@ public class CaptureService extends Service {
     /** Games often rotate the screen, so the capture is resized to match instead of closing. */
     @Override public void onConfigurationChanged(Configuration c) {
         super.onConfigurationChanged(c);
-        if (c.orientation == orientation || worker == null) return;
-        orientation = c.orientation;
+        if (display == null) return;
+        DisplayMetrics dm = metrics();
+        if (dm.widthPixels == width && dm.heightPixels == height) return;
+        width = dm.widthPixels;
+        height = dm.heightPixels;
+        Report.add(this, "Screen changed to " + width + "x" + height);
         if (TapService.instance != null) TapService.instance.onRotated();
-        DisplayMetrics dm = new DisplayMetrics();
-        getSystemService(WindowManager.class).getDefaultDisplay().getRealMetrics(dm);
         worker.post(() -> {
-            if (display == null) return;
-            brain = null;
-            ImageReader old = reader;
-            reader = ImageReader.newInstance(dm.widthPixels, dm.heightPixels, PixelFormat.RGBA_8888, 3);
-            reader.setOnImageAvailableListener(this::onFrame, worker);
-            display.resize(dm.widthPixels, dm.heightPixels, dm.densityDpi);
-            display.setSurface(reader.getSurface());
-            if (latest != null) latest.close();
-            latest = null;
-            old.close();
+            try {
+                brain = null;
+                if (latest != null) latest.close();
+                latest = null;
+                ImageReader old = reader;
+                reader = newReader(dm.widthPixels, dm.heightPixels);
+                display.resize(dm.widthPixels, dm.heightPixels, dm.densityDpi);
+                display.setSurface(reader.getSurface());
+                old.close();
+            } catch (Exception e) {
+                stopReason = "rotation failed (" + e + ")";
+                stopSelf();
+            }
         });
     }
 
+    @Override public void onTrimMemory(int level) {
+        super.onTrimMemory(level);
+        if (level == TRIM_MEMORY_RUNNING_CRITICAL) Report.add(this, "Phone is very low on memory");
+    }
+
+    @Override public void onTaskRemoved(Intent i) { Report.add(this, "App removed from recent apps"); }
+
     @Override public void onDestroy() {
         instance = null;
-        if (TapService.instance != null) TapService.instance.hidePanel();
+        botOn = false;
+        main.removeCallbacks(watchdog);
+        Report.add(this, "Screen reading stopped: " + stopReason);
+        if (TapService.instance != null) TapService.instance.onCaptureLost(userQuit);
+        if (!userQuit) tellUser();
         if (worker != null) {
             worker.post(() -> {
                 brain = null;
                 if (display != null) display.release();
+                display = null;
                 if (latest != null) latest.close();
                 latest = null;
                 if (reader != null) reader.close();
@@ -178,5 +316,22 @@ public class CaptureService extends Service {
         }
         if (projection != null) projection.stop();
         super.onDestroy();
+    }
+
+    private void tellUser() {
+        PendingIntent open = PendingIntent.getActivity(this, 5, restartIntent(this),
+                PendingIntent.FLAG_IMMUTABLE | PendingIntent.FLAG_UPDATE_CURRENT);
+        getSystemService(NotificationManager.class).notify(2, new Notification.Builder(this, "run")
+                .setSmallIcon(android.R.drawable.ic_dialog_alert)
+                .setContentTitle("AutoFlappy screen reading stopped")
+                .setContentText("Tap to restart. Reason: " + stopReason)
+                .setStyle(new Notification.BigTextStyle().bigText("Tap to restart. Reason: " + stopReason))
+                .setContentIntent(open).setAutoCancel(true).build());
+        Toast.makeText(this, "Screen reading stopped: " + stopReason, Toast.LENGTH_LONG).show();
+    }
+
+    static Intent restartIntent(Context c) {
+        return new Intent(c, MainActivity.class).putExtra("capture", true)
+                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_CLEAR_TOP);
     }
 }

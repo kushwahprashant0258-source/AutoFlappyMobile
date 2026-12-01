@@ -1,7 +1,10 @@
 package com.autoflappy.mobile;
 
 import android.app.Activity;
+import android.content.ClipData;
+import android.content.ClipboardManager;
 import android.content.Intent;
+import android.net.Uri;
 import android.content.SharedPreferences;
 import android.media.projection.MediaProjectionConfig;
 import android.media.projection.MediaProjectionManager;
@@ -19,14 +22,17 @@ public class MainActivity extends Activity {
             + "3. Open any Flappy-style game. Rotating is fine, but run SETUP in the game.\n"
             + "4. Press SETUP while playing. After 3 seconds the screen freezes. Have the bird and a pipe visible.\n"
             + "5. Tap the 6 points on the frozen picture.\n"
-            + "6. Start a new game and press START.\n"
+            + "6. Press TAP to check the bird flaps, start a game, then press START.\n"
             + "Run SETUP again for each different game.\n\n"
-            + "Works best when the bird and pipes have clearly different, steady colours.\n\n"
-            + "STOP: press Volume Down or the STOP button. X closes screen reading.\n\n"
+            + "STOP: Volume Down or the STOP button.\n"
+            + "BUTTONS MISSING: press Volume Up, or use the AutoFlappy notification.\n"
+            + "APP KEEPS CLOSING: press 'Stop the phone closing the app', allow background activity and auto-launch, "
+            + "and lock AutoFlappy in recent apps. Then send the report.\n\n"
             + "Based on AutoFlappy by itsmarsss. GPL-3.0 licence, no warranty.";
 
     private LinearLayout root;
-    private EditText tolerance, target, cooldown, lookahead;
+    private EditText tolerance, target, cooldown, lookahead, tapLength;
+    private TextView status;
 
     @Override protected void onCreate(Bundle b) {
         super.onCreate(b);
@@ -34,27 +40,66 @@ public class MainActivity extends Activity {
         root.setOrientation(LinearLayout.VERTICAL);
         root.setPadding(40, 40, 40, 80);
         root.setFitsSystemWindows(true);
+        status = text("");
         text(GUIDE);
         button("1. Enable tapping", () ->
                 startActivity(new Intent(android.provider.Settings.ACTION_ACCESSIBILITY_SETTINGS)));
         button("2. Start screen reading", this::askCapture);
+        button("Stop the phone closing the app", () ->
+                open(new Intent(android.provider.Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS)));
+        button("App settings (battery, auto-launch)", () -> open(new Intent(
+                android.provider.Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
+                Uri.fromParts("package", getPackageName(), null))));
+        button("Copy problem report", () -> {
+            getSystemService(ClipboardManager.class)
+                    .setPrimaryClip(ClipData.newPlainText("AutoFlappy report", Report.text(this)));
+            Toast.makeText(this, "Report copied. Paste it in the chat", Toast.LENGTH_LONG).show();
+        });
         FlappyBrain.Config c = Settings.load(this);
         tolerance = field("Colour tolerance % (0-100)", c.tolerance);
         target = field("Target height in gap, % from bottom (0-100)", c.targetPercent);
         cooldown = field("Minimum time between taps, ms", c.cooldownMs);
         lookahead = field("Reaction prediction, ms (0-300)", c.lookaheadMs);
+        tapLength = field("Tap length, ms (10-100). Raise if the game ignores taps", c.tapMs);
         button("Save settings", this::save);
         ScrollView s = new ScrollView(this);
         s.addView(root);
         setContentView(s);
         if (Build.VERSION.SDK_INT >= 33) requestPermissions(new String[]{"android.permission.POST_NOTIFICATIONS"}, 2);
+        if (b == null) handle(getIntent());
     }
 
-    private void text(String s) {
+    @Override protected void onNewIntent(Intent i) {
+        super.onNewIntent(i);
+        handle(i);
+    }
+
+    /** Used by the RESTART button and the "stopped" notification. */
+    private void handle(Intent i) {
+        if (i.getBooleanExtra("capture", false)) {
+            i.removeExtra("capture");
+            askCapture();
+        }
+    }
+
+    @Override protected void onResume() {
+        super.onResume();
+        status.setText("Tapping: " + (TapService.instance != null ? "ON" : "OFF (do step 1)")
+                + "\nScreen reading: " + (CaptureService.instance != null ? "ON" : "OFF (do step 2)") + "\n");
+    }
+
+    private void open(Intent i) {
+        try { startActivity(i); } catch (Exception e) {
+            Toast.makeText(this, "Open this from the phone's Settings app", Toast.LENGTH_LONG).show();
+        }
+    }
+
+    private TextView text(String s) {
         TextView t = new TextView(this);
         t.setText(s);
         t.setTextSize(16);
         root.addView(t);
+        return t;
     }
 
     private void button(String label, Runnable action) {
@@ -86,7 +131,8 @@ public class MainActivity extends Activity {
         e.putInt("tolerance", number(tolerance, 0, 100))
                 .putInt("targetPercent", number(target, 0, 100))
                 .putInt("cooldownMs", number(cooldown, 50, 2000))
-                .putInt("lookaheadMs", number(lookahead, 0, 300)).apply();
+                .putInt("lookaheadMs", number(lookahead, 0, 300))
+                .putInt("tapMs", number(tapLength, 10, 100)).apply();
         Toast.makeText(this, "Saved. Press STOP then START to apply", Toast.LENGTH_SHORT).show();
     }
 

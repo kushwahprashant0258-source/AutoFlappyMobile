@@ -28,6 +28,7 @@ final class Settings {
         c.targetPercent = p.getInt("targetPercent", c.targetPercent);
         c.cooldownMs = p.getInt("cooldownMs", c.cooldownMs);
         c.lookaheadMs = p.getInt("lookaheadMs", c.lookaheadMs);
+        c.tapMs = p.getInt("tapMs", c.tapMs);
         return c;
     }
 }

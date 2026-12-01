@@ -2,6 +2,11 @@ package com.autoflappy.mobile;
 
 import android.accessibilityservice.AccessibilityService;
 import android.accessibilityservice.GestureDescription;
+import android.content.BroadcastReceiver;
+import android.content.Context;
+import android.content.IntentFilter;
+import android.content.pm.PackageManager;
+import android.content.pm.ResolveInfo;
 import android.content.Intent;
 import android.graphics.Bitmap;
 import android.graphics.Canvas;
@@ -35,34 +40,59 @@ public class TapService extends AccessibilityService {
     private Button runButton;
     private boolean running;
     private final int[] xs = new int[6], ys = new int[6];
-    private int step;
+    private int step, refused, tapMs = 30;
     private Bitmap shot;
     private final Runnable shotTimer = this::takeShot;
+
+    /** Stops taps when the screen turns off, so nothing is pressed unattended. */
+    private final BroadcastReceiver screenOff = new BroadcastReceiver() {
+        @Override public void onReceive(Context c, Intent i) { if (running) stopBot(); }
+    };
+    private String homePackage = "";
 
     @Override protected void onServiceConnected() {
         instance = this;
         wm = getSystemService(WindowManager.class);
+        registerReceiver(screenOff, new IntentFilter(Intent.ACTION_SCREEN_OFF));
+        ResolveInfo home = getPackageManager().resolveActivity(
+                new Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_HOME), PackageManager.MATCH_DEFAULT_ONLY);
+        if (home != null) homePackage = home.activityInfo.packageName;
+        Report.add(this, "Accessibility connected");
         if (CaptureService.instance != null) showPanel();
     }
 
-    @Override public void onAccessibilityEvent(AccessibilityEvent e) { }
+    /** Safety stop when you leave the game for the home screen. */
+    @Override public void onAccessibilityEvent(AccessibilityEvent e) {
+        if (running && homePackage.contentEquals(String.valueOf(e.getPackageName()))) {
+            stopBot();
+            toast("Stopped: you left the game");
+        }
+    }
+
     @Override public void onInterrupt() { stopBot(); }
 
     @Override public boolean onUnbind(Intent i) {
+        Report.add(this, "Accessibility turned off by the phone or by you");
         stopBot();
-        hidePanel();
+        removePanel();
+        unregisterReceiver(screenOff);
         instance = null;
         return super.onUnbind(i);
     }
 
-    /** Volume Down is the kill switch while the bot is running. */
+    /** Volume Down stops. Volume Up brings back lost buttons (and still changes the volume). */
     @Override protected boolean onKeyEvent(KeyEvent e) {
-        if (picker != null && e.getKeyCode() == KeyEvent.KEYCODE_VOLUME_DOWN) {
-            closePicker();
-            showButtons();
+        boolean press = e.getAction() == KeyEvent.ACTION_DOWN && e.getRepeatCount() == 0;
+        if (e.getKeyCode() == KeyEvent.KEYCODE_VOLUME_UP) {
+            if (press && picker == null && CaptureService.instance != null) resetPanel();
+            return false;
+        }
+        if (e.getKeyCode() != KeyEvent.KEYCODE_VOLUME_DOWN) return false;
+        if (picker != null) {
+            if (press) { closePicker(); showButtons(); }
             return true;
         }
-        if (running && e.getKeyCode() == KeyEvent.KEYCODE_VOLUME_DOWN) {
+        if (running) {
             stopBot();
             toast("AutoFlappy stopped");
             return true;
@@ -70,32 +100,77 @@ public class TapService extends AccessibilityService {
         return false;
     }
 
-    void showPanel() {
-        main.post(() -> {
-            if (panel != null || wm == null) return;
-            panel = new LinearLayout(this);
-            panel.setBackgroundColor(0xCC222222);
-            panel.addView(button("SETUP", v -> startSetup()));
-            runButton = button("START", v -> { if (running) stopBot(); else startBot(); });
-            panel.addView(runButton);
-            panel.addView(button("X", v -> {
+    void showPanel() { main.post(this::addPanel); }
+
+    /** Removes and adds the buttons again, in case the phone hid them. */
+    void resetPanel() { main.post(() -> { removePanel(); addPanel(); }); }
+
+    private void addPanel() {
+        if (instance != this || wm == null) return;
+        if (panel != null) {
+            panel.setVisibility(View.VISIBLE);
+            updateButtons();
+            return;
+        }
+        try {
+            LinearLayout bar = new LinearLayout(this);
+            bar.setBackgroundColor(0xCC222222);
+            bar.addView(button("SETUP", v -> startSetup()));
+            runButton = button("START", v -> toggleBot());
+            bar.addView(runButton);
+            bar.addView(button("TAP", v -> testTap()));
+            bar.addView(button("X", v -> {
                 stopBot();
-                stopService(new Intent(this, CaptureService.class));
+                if (CaptureService.instance != null) CaptureService.instance.quit(); else removePanel();
             }));
             WindowManager.LayoutParams lp = params(WindowManager.LayoutParams.WRAP_CONTENT,
                     WindowManager.LayoutParams.WRAP_CONTENT);
             lp.gravity = Gravity.BOTTOM | Gravity.END;   // over the ground, clear of the pipes
-            wm.addView(panel, lp);
-        });
+            wm.addView(bar, lp);
+            panel = bar;
+            updateButtons();
+            Report.add(this, "Floating buttons shown");
+        } catch (Exception e) {
+            Report.add(this, "Floating buttons failed: " + e);
+            toast("Buttons could not be shown. Use the notification controls");
+        }
     }
 
-    void hidePanel() {
+    private void removePanel() {
+        running = false;
+        closePicker();
+        if (panel != null) {
+            try { wm.removeView(panel); } catch (Exception e) { Report.add(this, "Remove failed: " + e); }
+        }
+        panel = null;
+    }
+
+    /** If reading stops unexpectedly the buttons stay, offering a restart. */
+    void onCaptureLost(boolean userQuit) {
         main.post(() -> {
             running = false;
             closePicker();
-            if (panel != null) wm.removeView(panel);
-            panel = null;
+            if (userQuit) removePanel(); else { showButtons(); updateButtons(); }
         });
+    }
+
+    private void updateButtons() {
+        if (runButton == null) return;
+        runButton.setText(CaptureService.instance == null ? "RESTART" : running ? "STOP" : "START");
+    }
+
+    void toggleBot() {
+        if (CaptureService.instance == null) startActivity(CaptureService.restartIntent(this));
+        else if (running) stopBot();
+        else startBot();
+    }
+
+    private void testTap() {
+        FlappyBrain.Config c = Settings.load(this);
+        if (c.tapX <= 0 && c.tapY <= 0) { toast("Run SETUP first"); return; }
+        if (running) return;
+        gesture(c.tapX, c.tapY, c.tapMs);
+        toast("Test tap sent. The bird should flap");
     }
 
     private Button button(String text, View.OnClickListener l) {
@@ -115,22 +190,35 @@ public class TapService extends AccessibilityService {
     private void startBot() {
         FlappyBrain.Config c = Settings.load(this);
         if (CaptureService.instance == null) return;
-        if (c.bottom <= c.top || c.right <= c.left) { toast("Run SETUP first"); return; }
+        if (c.bottom <= c.top || c.right <= c.left || c.birdColors.length == 0) { toast("Run SETUP first"); return; }
         DisplayMetrics screen = new DisplayMetrics();
         wm.getDefaultDisplay().getRealMetrics(screen);
-        if (c.right > screen.widthPixels || c.bottom > screen.heightPixels) {
+        if (c.right > screen.widthPixels || c.bottom > screen.heightPixels
+                || screen.widthPixels != Settings.prefs(this).getInt("screenWidth", 0)) {
             toast("Screen is rotated differently. Open the game, then run SETUP");
             return;
         }
+        if (onButtons(c.tapX, c.tapY)) { toast("The flap spot is under the buttons. Run SETUP again"); return; }
         closePicker();
+        showButtons();
         running = true;
-        runButton.setText("STOP");
+        tapMs = c.tapMs;
+        refused = 0;
+        updateButtons();
+        Report.add(this, "Bot started");
         CaptureService.instance.startBot();
+    }
+
+    private boolean onButtons(int x, int y) {
+        if (panel == null) return false;
+        int[] at = new int[2];
+        panel.getLocationOnScreen(at);
+        return x >= at[0] && x < at[0] + panel.getWidth() && y >= at[1] && y < at[1] + panel.getHeight();
     }
 
     private void stopBot() {
         running = false;
-        if (runButton != null) runButton.setText("START");
+        updateButtons();
         if (CaptureService.instance != null) CaptureService.instance.stopBot();
     }
 
@@ -146,20 +234,28 @@ public class TapService extends AccessibilityService {
     void onBotStopped(String why) { main.post(() -> { stopBot(); toast(why); }); }
 
     void tap(int x, int y) {
-        main.post(() -> {
-            if (!running) return;
-            Path p = new Path();
-            p.moveTo(x, y);
-            dispatchGesture(new GestureDescription.Builder()
-                    .addStroke(new GestureDescription.StrokeDescription(p, 0, 20)).build(), null, null);
-        });
+        main.post(() -> { if (running) gesture(x, y, tapMs); });
+    }
+
+    private void gesture(int x, int y, int ms) {
+        Path p = new Path();
+        p.moveTo(Math.max(0, x), Math.max(0, y));
+        boolean sent = dispatchGesture(new GestureDescription.Builder()
+                .addStroke(new GestureDescription.StrokeDescription(p, 0, ms)).build(), null, null);
+        if (!sent && ++refused == 5) {
+            stopBot();
+            Report.add(this, "Taps refused by the phone");
+            toast("The phone refused the taps. Turn Accessibility off and on");
+        }
     }
 
     /** Waits 3 seconds, freezes the screen, then lets the user pick points on the picture. */
-    private void startSetup() {
+    void startSetup() {
+        if (CaptureService.instance == null) { toast("Press RESTART first"); return; }
         stopBot();
         closePicker();
-        if (panel == null || CaptureService.instance == null) return;
+        addPanel();
+        if (panel == null) return;
         panel.setVisibility(View.GONE);
         toast("Screenshot in about 3 seconds. Get the bird AND a pipe on screen");
         main.postDelayed(shotTimer, 3500);
@@ -171,9 +267,24 @@ public class TapService extends AccessibilityService {
         s.snapshot(bitmap -> {
             if (panel == null) return;
             if (bitmap == null) { toast("No screen image yet, press SETUP again"); showButtons(); return; }
+            if (blank(bitmap)) {
+                toast("The screenshot is black. This game or phone is blocking screen reading");
+                Report.add(this, "Black screenshot");
+                showButtons();
+                return;
+            }
             shot = bitmap;
             openPicker();
         });
+    }
+
+    private static boolean blank(Bitmap b) {
+        for (int y = 0; y < b.getHeight(); y += 20) {
+            for (int x = 0; x < b.getWidth(); x += 20) {
+                if ((b.getPixel(x, y) & 0xF0F0F0) != 0) return false;
+            }
+        }
+        return true;
     }
 
     private void openPicker() {
@@ -243,8 +354,9 @@ public class TapService extends AccessibilityService {
                 .putInt("pipeColor", pixels.rgb(xs[1], ys[1])).putInt("capColor", pixels.rgb(xs[2], ys[2]))
                 .putInt("left", xs[3]).putInt("top", ys[3]).putInt("right", xs[4]).putInt("bottom", ys[4])
                 .putInt("tapX", xs[5]).putInt("tapY", ys[5])
+                .putInt("screenWidth", picture.getWidth())
                 .apply();
-        toast("Setup saved. Start the game, then press START");
+        toast("Setup saved. Press TAP to test, then START");
     }
 
     private void showButtons() { if (panel != null) panel.setVisibility(View.VISIBLE); }

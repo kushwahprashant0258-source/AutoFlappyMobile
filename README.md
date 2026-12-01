@@ -15,4 +15,5 @@ Works with Flappy-style games where the bird and pipes have distinct, steady col
 - Screen capture and accessibility taps replace Java's Robot class.
 - Six-point setup on a frozen screenshot replaces typed coordinates.
 - Finds pipes by colour and predicts the bird's fall.
-- Added Volume Down and STOP controls, and auto-stop when the bird is missing.
+- Volume Down and STOP controls, notification controls and automatic safety stops.
+- Problem report in the app, and emulator tests on every build.

@@ -18,7 +18,7 @@ public class FlappyBrain {
         public int birdX, tapX, tapY;
         public int[] birdColors = new int[0];  // colours that belong to the bird only
         public int pipeColor, capColor;
-        public int tolerance = 8, targetPercent = 30, cooldownMs = 150, lookaheadMs = 80;
+        public int tolerance = 8, targetPercent = 30, cooldownMs = 150, lookaheadMs = 80, tapMs = 30;
     }
 
     private static final int STEP = 4;
