@@ -38,6 +38,8 @@ public class CaptureService extends Service {
     private volatile long lastFrame;
     private volatile boolean botOn;
     private int width, height;
+    private int frameWidth, frameHeight;  // screen size, only touched on the worker thread after start
+    private int shrink = 1;               // 2 = weak phone mode: capture at half width and height
     private boolean userQuit;
     private String stopReason = "Android closed it";
 
@@ -114,11 +116,14 @@ public class CaptureService extends Service {
         DisplayMetrics dm = metrics();
         width = dm.widthPixels;
         height = dm.heightPixels;
-        reader = newReader(width, height);
-        display = projection.createVirtualDisplay("flappy", width, height, dm.densityDpi,
+        shrink = Settings.prefs(this).getBoolean("lowMemory", true) ? 2 : 1;
+        frameWidth = width;
+        frameHeight = height;
+        reader = newReader(width / shrink, height / shrink);
+        display = projection.createVirtualDisplay("flappy", width / shrink, height / shrink, dm.densityDpi / shrink,
                 DisplayManager.VIRTUAL_DISPLAY_FLAG_AUTO_MIRROR, reader.getSurface(), null, worker);
         instance = this;
-        Report.add(this, "Screen reading started " + width + "x" + height);
+        Report.add(this, "Screen reading started " + width + "x" + height + ", capture 1/" + shrink);
         if (TapService.instance != null) TapService.instance.showPanel();
     }
 
@@ -179,7 +184,7 @@ public class CaptureService extends Service {
     private void think() {
         if (brain == null || latest == null) return;
         long now = SystemClock.uptimeMillis();
-        boolean tap = brain.shouldTap(pixels(latest), now);
+        boolean tap = brain.shouldTap(pixels(latest, frameWidth, frameHeight), now);
         if (brain.birdSeen) lastSeen = now;
         TapService t = TapService.instance;
         if (t == null || now - lastSeen > 3000) {
@@ -201,14 +206,15 @@ public class CaptureService extends Service {
         if (TapService.instance != null) TapService.instance.onBotStopped(why);
     }
 
-    private static FlappyBrain.Pixels pixels(Image img) {
+    /** Reads the captured image using full screen positions, whatever size it was captured at. */
+    private static FlappyBrain.Pixels pixels(Image img, int w, int h) {
         Image.Plane plane = img.getPlanes()[0];
         ByteBuffer b = plane.getBuffer();
         int row = plane.getRowStride(), step = plane.getPixelStride();
-        int w = img.getWidth(), h = img.getHeight();
+        int iw = img.getWidth(), ih = img.getHeight();
         return new FlappyBrain.Pixels() {
             public int rgb(int x, int y) {
-                int i = y * row + x * step;
+                int i = (int) ((long) y * ih / h) * row + (int) ((long) x * iw / w) * step;
                 return ((b.get(i) & 255) << 16) | ((b.get(i + 1) & 255) << 8) | (b.get(i + 2) & 255);
             }
             public int width() { return w; }
@@ -246,7 +252,7 @@ public class CaptureService extends Service {
             Bitmap shot = null;
             try {
                 if (latest != null) {
-                    FlappyBrain.Pixels p = pixels(latest);
+                    FlappyBrain.Pixels p = pixels(latest, frameWidth, frameHeight);
                     int w = p.width(), h = p.height();
                     int[] data = new int[w * h];
                     for (int y = 0; y < h; y++) {
@@ -278,8 +284,10 @@ public class CaptureService extends Service {
                 if (latest != null) latest.close();
                 latest = null;
                 ImageReader old = reader;
-                reader = newReader(dm.widthPixels, dm.heightPixels);
-                display.resize(dm.widthPixels, dm.heightPixels, dm.densityDpi);
+                frameWidth = dm.widthPixels;
+                frameHeight = dm.heightPixels;
+                reader = newReader(frameWidth / shrink, frameHeight / shrink);
+                display.resize(frameWidth / shrink, frameHeight / shrink, dm.densityDpi / shrink);
                 display.setSurface(reader.getSurface());
                 old.close();
             } catch (Exception e) {

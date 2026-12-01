@@ -32,6 +32,7 @@ public class MainActivity extends Activity {
 
     private LinearLayout root;
     private EditText tolerance, target, cooldown, lookahead, tapLength;
+    private CheckBox weakPhone;
     private TextView status;
 
     @Override protected void onCreate(Bundle b) {
@@ -61,6 +62,10 @@ public class MainActivity extends Activity {
         cooldown = field("Minimum time between taps, ms", c.cooldownMs);
         lookahead = field("Reaction prediction, ms (0-300)", c.lookaheadMs);
         tapLength = field("Tap length, ms (10-100). Raise if the game ignores taps", c.tapMs);
+        weakPhone = new CheckBox(this);
+        weakPhone.setText("Weak phone mode (uses less memory). To apply: press X, then start screen reading again");
+        weakPhone.setChecked(Settings.prefs(this).getBoolean("lowMemory", true));
+        root.addView(weakPhone);
         button("Save settings", this::save);
         ScrollView s = new ScrollView(this);
         s.addView(root);
@@ -132,7 +137,8 @@ public class MainActivity extends Activity {
                 .putInt("targetPercent", number(target, 0, 100))
                 .putInt("cooldownMs", number(cooldown, 50, 2000))
                 .putInt("lookaheadMs", number(lookahead, 0, 300))
-                .putInt("tapMs", number(tapLength, 10, 100)).apply();
+                .putInt("tapMs", number(tapLength, 10, 100))
+                .putBoolean("lowMemory", weakPhone.isChecked()).apply();
         Toast.makeText(this, "Saved. Press STOP then START to apply", Toast.LENGTH_SHORT).show();
     }
 
