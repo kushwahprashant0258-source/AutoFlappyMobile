@@ -84,7 +84,7 @@ public class TapService extends AccessibilityService {
     @Override protected boolean onKeyEvent(KeyEvent e) {
         boolean press = e.getAction() == KeyEvent.ACTION_DOWN && e.getRepeatCount() == 0;
         if (e.getKeyCode() == KeyEvent.KEYCODE_VOLUME_UP) {
-            if (press && picker == null && CaptureService.instance != null) resetPanel();
+            if (press && !running && picker == null && CaptureService.instance != null) resetPanel();
             return false;
         }
         if (e.getKeyCode() != KeyEvent.KEYCODE_VOLUME_DOWN) return false;
@@ -103,7 +103,7 @@ public class TapService extends AccessibilityService {
     void showPanel() { main.post(this::addPanel); }
 
     /** Removes and adds the buttons again, in case the phone hid them. */
-    void resetPanel() { main.post(() -> { removePanel(); addPanel(); }); }
+    void resetPanel() { main.post(() -> { stopBot(); removePanel(); addPanel(); }); }
 
     private void addPanel() {
         if (instance != this || wm == null) return;
