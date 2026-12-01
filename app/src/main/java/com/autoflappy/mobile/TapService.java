@@ -10,6 +10,7 @@ import android.graphics.Path;
 import android.graphics.PixelFormat;
 import android.os.Handler;
 import android.os.Looper;
+import android.util.DisplayMetrics;
 import android.view.*;
 import android.view.accessibility.AccessibilityEvent;
 import android.widget.*;
@@ -115,6 +116,12 @@ public class TapService extends AccessibilityService {
         FlappyBrain.Config c = Settings.load(this);
         if (CaptureService.instance == null) return;
         if (c.bottom <= c.top || c.right <= c.left) { toast("Run SETUP first"); return; }
+        DisplayMetrics screen = new DisplayMetrics();
+        wm.getDefaultDisplay().getRealMetrics(screen);
+        if (c.right > screen.widthPixels || c.bottom > screen.heightPixels) {
+            toast("Screen is rotated differently. Open the game, then run SETUP");
+            return;
+        }
         closePicker();
         running = true;
         runButton.setText("STOP");
@@ -125,6 +132,15 @@ public class TapService extends AccessibilityService {
         running = false;
         if (runButton != null) runButton.setText("START");
         if (CaptureService.instance != null) CaptureService.instance.stopBot();
+    }
+
+    /** Stops the bot and any setup, because screen positions change on rotation. */
+    void onRotated() {
+        main.post(() -> {
+            stopBot();
+            closePicker();
+            showButtons();
+        });
     }
 
     void onBotStopped(String why) { main.post(() -> { stopBot(); toast(why); }); }

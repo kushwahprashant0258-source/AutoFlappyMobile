@@ -75,6 +75,7 @@ public class CaptureService extends Service {
     }
 
     private void onFrame(ImageReader r) {
+        if (r != reader) return;              // left over from before a rotation
         Image img = r.acquireLatestImage();
         if (img == null) return;
         if (latest != null) latest.close();
@@ -140,9 +141,26 @@ public class CaptureService extends Service {
         });
     }
 
+    /** Games often rotate the screen, so the capture is resized to match instead of closing. */
     @Override public void onConfigurationChanged(Configuration c) {
         super.onConfigurationChanged(c);
-        if (c.orientation != orientation) stopSelf(); // capture size no longer matches
+        if (c.orientation == orientation || worker == null) return;
+        orientation = c.orientation;
+        if (TapService.instance != null) TapService.instance.onRotated();
+        DisplayMetrics dm = new DisplayMetrics();
+        getSystemService(WindowManager.class).getDefaultDisplay().getRealMetrics(dm);
+        worker.post(() -> {
+            if (display == null) return;
+            brain = null;
+            ImageReader old = reader;
+            reader = ImageReader.newInstance(dm.widthPixels, dm.heightPixels, PixelFormat.RGBA_8888, 3);
+            reader.setOnImageAvailableListener(this::onFrame, worker);
+            display.resize(dm.widthPixels, dm.heightPixels, dm.densityDpi);
+            display.setSurface(reader.getSurface());
+            if (latest != null) latest.close();
+            latest = null;
+            old.close();
+        });
     }
 
     @Override public void onDestroy() {

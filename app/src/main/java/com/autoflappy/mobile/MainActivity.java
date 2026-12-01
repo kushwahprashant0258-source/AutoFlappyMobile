@@ -16,7 +16,7 @@ public class MainActivity extends Activity {
             + "1. Press 'Enable tapping' and turn AutoFlappy on in Accessibility.\n"
             + "   If it is greyed out: phone Settings > Apps > AutoFlappy > menu (3 dots) > Allow restricted settings.\n"
             + "2. Press 'Start screen reading' and choose the ENTIRE screen.\n"
-            + "3. Open any Flappy-style game, in the orientation you will play.\n"
+            + "3. Open any Flappy-style game. Rotating is fine, but run SETUP in the game.\n"
             + "4. Press SETUP while playing. After 3 seconds the screen freezes. Have the bird and a pipe visible.\n"
             + "5. Tap the 6 points on the frozen picture.\n"
             + "6. Start a new game and press START.\n"
