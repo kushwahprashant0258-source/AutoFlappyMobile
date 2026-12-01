@@ -26,6 +26,9 @@ sleep 8
 shot 1-started
 check "screen reading starts" reading
 check "floating buttons appear" buttons
+echo "--- window details"
+adb shell dumpsys window windows | grep -iE "Window #|ty=|mHasSurface|isOnScreen|isVisible" | grep -iA4 -E "autoflappy|OVERLAY|2032" | head -60
+echo "--- end window details"
 
 adb shell am start -a android.settings.SETTINGS
 for turn in 1 0 3 0 1; do
