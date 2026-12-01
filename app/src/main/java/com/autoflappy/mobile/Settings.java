@@ -29,6 +29,8 @@ final class Settings {
         c.cooldownMs = p.getInt("cooldownMs", c.cooldownMs);
         c.lookaheadMs = p.getInt("lookaheadMs", c.lookaheadMs);
         c.tapMs = p.getInt("tapMs", c.tapMs);
+        c.trim = p.getInt("trim", c.trim);
+        c.smart = p.getBoolean("smart", false);
         return c;
     }
 }

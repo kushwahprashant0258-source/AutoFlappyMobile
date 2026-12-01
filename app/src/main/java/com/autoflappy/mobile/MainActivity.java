@@ -32,7 +32,8 @@ public class MainActivity extends Activity {
 
     private LinearLayout root;
     private EditText tolerance, target, cooldown, lookahead, tapLength;
-    private CheckBox weakPhone;
+    private CheckBox weakPhone, smart;
+    private EditText aim;
     private TextView status;
 
     @Override protected void onCreate(Bundle b) {
@@ -66,6 +67,12 @@ public class MainActivity extends Activity {
         weakPhone.setText("Weak phone mode (uses less memory). To apply: press X, then start screen reading again");
         weakPhone.setChecked(Settings.prefs(this).getBoolean("lowMemory", true));
         root.addView(weakPhone);
+        smart = new CheckBox(this);
+        smart.setText("Smart bot (new, offline): learns the game by itself. Uses your colour tolerance, "
+                + "tap length and prediction (as its first delay guess)");
+        smart.setChecked(c.smart);
+        root.addView(smart);
+        aim = field("Smart bot aim (30-70). 50 is normal, higher flies higher", 50 + c.trim);
         button("Save settings", this::save);
         ScrollView s = new ScrollView(this);
         s.addView(root);
@@ -138,7 +145,8 @@ public class MainActivity extends Activity {
                 .putInt("cooldownMs", number(cooldown, 50, 2000))
                 .putInt("lookaheadMs", number(lookahead, 0, 300))
                 .putInt("tapMs", number(tapLength, 10, 100))
-                .putBoolean("lowMemory", weakPhone.isChecked()).apply();
+                .putBoolean("lowMemory", weakPhone.isChecked())
+                .putBoolean("smart", smart.isChecked()).putInt("trim", number(aim, 30, 70) - 50).apply();
         Toast.makeText(this, "Saved. Press STOP then START to apply", Toast.LENGTH_SHORT).show();
     }
 

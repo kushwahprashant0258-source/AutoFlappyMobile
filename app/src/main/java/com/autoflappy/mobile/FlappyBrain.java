@@ -18,7 +18,8 @@ public class FlappyBrain {
         public int birdX, tapX, tapY;
         public int[] birdColors = new int[0];  // colours that belong to the bird only
         public int pipeColor, capColor;
-        public int tolerance = 8, targetPercent = 30, cooldownMs = 150, lookaheadMs = 80, tapMs = 30;
+        public int tolerance = 8, targetPercent = 30, cooldownMs = 150, lookaheadMs = 80, tapMs = 30, trim = 0;
+        public boolean smart;
     }
 
     private static final int STEP = 4;
@@ -32,7 +33,15 @@ public class FlappyBrain {
     public int birdY = -1, gapTop = -1, gapBottom = -1;
     public double target;
 
-    public FlappyBrain(Config c) { this.c = c; }
+    private final Pilot pilot;
+
+    public FlappyBrain(Config c) { this(c, c.smart ? new Pilot(c.lookaheadMs) : null); }
+
+    /** Passing the same pilot again keeps what it has learned between games. */
+    FlappyBrain(Config c, Pilot pilot) {
+        this.c = c;
+        this.pilot = pilot;
+    }
 
     public static boolean close(int a, int b, int tolerancePercent) {
         double t = 255 * (tolerancePercent / 100.0);
@@ -63,7 +72,15 @@ public class FlappyBrain {
         lastY = y;
         lastTime = timeMs;
 
-        if (findGap(p, Math.max(left, c.birdX - reach), top, right, bottom)) {
+        boolean pipe = findGap(p, Math.max(left, c.birdX - reach), top, right, bottom);
+        if (pilot != null) {
+            pilot.see(timeMs, y, bottom - top);
+            target = pipe ? pilot.line(gapTop, gapBottom, reach / 2, c.trim) : top + (bottom - top) * 0.6;
+            boolean tap = pilot.shouldTap(target);
+            if (tap) pilot.tapped(timeMs);
+            return tap;
+        }
+        if (pipe) {
             target = gapBottom - (gapBottom - gapTop) * (c.targetPercent / 100.0);
         } else {
             target = top + (bottom - top) * 0.55;  // no pipe yet: hover near the middle

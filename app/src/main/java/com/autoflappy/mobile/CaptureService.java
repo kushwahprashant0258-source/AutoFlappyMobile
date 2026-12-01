@@ -34,6 +34,8 @@ public class CaptureService extends Service {
     private Image latest;                 // only touched on the worker thread
     private FlappyBrain brain;            // only touched on the worker thread
     private FlappyBrain.Config config;
+    private Pilot pilot;                  // what Smart mode has learned about the current game
+    private String pilotGame = "";
     private long lastTap, lastSeen;
     private volatile long lastFrame;
     private volatile boolean botOn;
@@ -191,7 +193,8 @@ public class CaptureService extends Service {
             botFailed("Stopped: bird not found for 3 seconds");
             return;
         }
-        if (tap && now - lastTap >= config.cooldownMs) {
+        // Smart mode tracks its own taps, so it needs only a short safety gap.
+        if (tap && now - lastTap >= (config.smart ? 40 : config.cooldownMs)) {
             lastTap = now;
             t.tap(config.tapX, config.tapY);
         }
@@ -230,7 +233,10 @@ public class CaptureService extends Service {
         main.postDelayed(watchdog, 1000);
         worker.post(() -> {
             config = c;
-            brain = new FlappyBrain(c);
+            String game = c.birdX + "," + c.right + "," + c.bottom + "," + c.pipeColor + "," + c.lookaheadMs;
+            if (pilot == null || !game.equals(pilotGame)) pilot = new Pilot(c.lookaheadMs);
+            pilotGame = game;
+            brain = new FlappyBrain(c, c.smart ? pilot : null);
             lastSeen = SystemClock.uptimeMillis() + 2000; // grace period before the first sighting
             try {
                 think();  // a still start screen sends no new frames, so use the current one
